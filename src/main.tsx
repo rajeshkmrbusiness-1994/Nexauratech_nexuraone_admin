@@ -6,8 +6,9 @@ import './index.css';
 // Register scoped Service Worker for standalone Nexaura Admin App installability
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => {
+    const base = import.meta.env.BASE_URL || '/';
     navigator.serviceWorker
-      .register('/sw-admin.js', { scope: '/admin' })
+      .register(`${base}sw-admin.js`, { scope: base })
       .catch(() => {
         // Silently ignore in restricted preview sandboxes
       });
