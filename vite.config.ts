@@ -8,6 +8,7 @@ import { defineConfig } from 'vite';
 // Set VITE_API_BASE_URL to your live Nexaura One backend URL before building standalone.
 export default defineConfig({
   root: import.meta.dirname,
+  base: process.env.VITE_BASE_PATH || '/',
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
@@ -15,7 +16,10 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: path.resolve(import.meta.dirname, '../dist-admin'),
+    outDir: path.resolve(
+      import.meta.dirname,
+      process.env.ADMIN_STANDALONE === '1' ? 'dist' : '../dist-admin'
+    ),
     emptyOutDir: true,
   },
   server: {
