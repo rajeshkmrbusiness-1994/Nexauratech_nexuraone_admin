@@ -19,7 +19,7 @@ import {
 import {
   exportAuditorSummaryPdf,
   exportAuditorVerificationExcel,
-} from '../../../src/services/gstAuditorExportService';
+} from '../services/adminGstExportService';
 
 interface AdminGstDashboardSectionProps {
   onInspectClient: (businessId: string) => void;

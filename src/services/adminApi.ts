@@ -360,11 +360,26 @@ async function adminFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers,
   });
 
+  const configuredBase = (import.meta.env?.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
   const text = await res.text();
+  const contentType = res.headers.get('content-type') || '';
+  const trimmed = text.trimStart().toLowerCase();
+  const looksLikeHtml =
+    contentType.includes('text/html') ||
+    trimmed.startsWith('<!doctype html') ||
+    trimmed.startsWith('<html');
+
   let data: any = {};
   try {
     data = text ? JSON.parse(text) : {};
   } catch {
+    if (looksLikeHtml) {
+      throw new Error(
+        configuredBase
+          ? `Backend API at ${configuredBase} returned HTML (${res.status}) instead of JSON. Make sure the main Nexaura One app is published and reachable.`
+          : 'Nexaura One backend API is not reachable. Configure VITE_API_BASE_URL to your live backend server URL.'
+      );
+    }
     data = { error: text || `HTTP ${res.status}` };
   }
 

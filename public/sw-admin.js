@@ -1,7 +1,7 @@
-// Scoped Service Worker for Standalone Nexaura Admin App (/admin)
-const ADMIN_CACHE = 'nexaura-admin-app-v1';
+// Scoped Service Worker for Standalone Nexaura Admin App
+const ADMIN_CACHE = 'nexaura-admin-app-v2';
 const ADMIN_PRECACHE = [
-  '/admin',
+  '/',
   '/manifest-admin.json',
   '/icons/admin-192x192.png',
   '/icons/admin-512x512.png',
@@ -45,7 +45,7 @@ self.addEventListener('fetch', (event) => {
           caches.open(ADMIN_CACHE).then((c) => c.put(req, clone)).catch(() => {});
           return res;
         })
-        .catch(() => caches.match('/admin'))
+        .catch(() => caches.match('/'))
     );
     return;
   }

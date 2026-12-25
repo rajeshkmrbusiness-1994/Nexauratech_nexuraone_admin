@@ -1,10 +1,10 @@
 {
-  "id": "/admin",
+  "id": "/",
   "name": "Nexaura One Admin - Client & Support Console",
   "short_name": "NX One Adm",
   "description": "Dedicated owner and support team app for Nexaura One clients, subscriptions, and support issues.",
-  "start_url": "/admin",
-  "scope": "/admin",
+  "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "orientation": "any",
   "theme_color": "#0f172a",

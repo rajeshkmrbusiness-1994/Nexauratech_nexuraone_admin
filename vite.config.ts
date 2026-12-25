@@ -18,17 +18,23 @@ export default defineConfig({
   build: {
     outDir: path.resolve(
       import.meta.dirname,
-      process.env.ADMIN_STANDALONE === '1' ? 'dist' : '../dist-admin'
+      process.env.ADMIN_STANDALONE === '0' ? '../dist-admin' : 'dist'
     ),
     emptyOutDir: true,
   },
   server: {
-    port: 3002,
-    proxy: {
-      '/api': {
-        target: process.env.VITE_API_BASE_URL || 'http://localhost:3000',
-        changeOrigin: true,
-      },
-    },
+    host: '0.0.0.0',
+    port: 3000,
+    allowedHosts: true,
+    ...(process.env.VITE_API_BASE_URL
+      ? {
+          proxy: {
+            '/api': {
+              target: process.env.VITE_API_BASE_URL,
+              changeOrigin: true,
+            },
+          },
+        }
+      : {}),
   },
 });
