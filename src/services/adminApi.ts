@@ -598,6 +598,25 @@ export const adminApi = {
     });
   },
 
+  updateMyProfile(payload: { userId?: string; adminName: string; role?: AdminRole }) {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.updateMyProfile({
+        adminName: payload.adminName,
+        role: payload.role,
+      });
+    }
+    if (!payload.userId) {
+      return Promise.reject(new Error('Missing admin user ID for profile update.'));
+    }
+    return adminFetch<{ success: boolean; account: AdminTeamAccount }>(
+      `/api/admin/team/${encodeURIComponent(payload.userId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ adminName: payload.adminName }),
+      }
+    ).then((res) => ({ success: res.success, adminName: res.account?.adminName || payload.adminName }));
+  },
+
   async logout() {
     if (currentAdminMode === 'firestore') {
       currentAdminMode = 'express';

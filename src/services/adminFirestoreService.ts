@@ -18,6 +18,7 @@ import {
   adminDb,
   handleFirestoreError,
   OperationType,
+  updateAdminFirebaseDisplayName,
 } from '../firebaseAdmin';
 import type {
   AdminAnnouncement,
@@ -1241,6 +1242,44 @@ export const adminFirestoreService = {
       handleFirestoreError(err, OperationType.DELETE, `admins/${uid}`);
     }
     return { success: true };
+  },
+
+  async updateMyProfile(payload: { adminName: string; role?: AdminRole }) {
+    const user = requireSignedInAdminUser();
+    const cleanName = clamp(payload.adminName, 120);
+    if (!cleanName) {
+      throw new Error('Display name cannot be empty.');
+    }
+    await updateAdminFirebaseDisplayName(cleanName);
+
+    const role: AdminRole =
+      payload.role && VALID_ROLES.has(payload.role)
+        ? payload.role
+        : user.email?.toLowerCase() === PRIMARY_OWNER_EMAIL
+          ? 'OWNER'
+          : 'SUPPORT_AGENT';
+
+    try {
+      await setDoc(
+        doc(adminDb, 'admins', user.uid),
+        {
+          uid: user.uid,
+          userId: user.uid,
+          adminName: cleanName,
+          adminEmail: user.email || '',
+          role,
+          active: true,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    } catch (err) {
+      // Non-fatal if rules restrict /admins writes for non-owner staff; Auth displayName is already saved
+      console.warn('Could not mirror profile name to /admins:', err);
+    }
+
+    return { success: true, adminName: cleanName };
   },
 
   async getFraudCenter(): Promise<AdminFraudCenterPayload> {

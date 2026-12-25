@@ -32,6 +32,7 @@ import {
   Database,
   Landmark,
   Trash2,
+  UserCog,
 } from 'lucide-react';
 import {
   adminApi,
@@ -55,6 +56,7 @@ import {
   resetAdminApiBaseUrl,
 } from '../services/adminApi';
 import {
+  firebaseAdminMeta,
   signInAdminGoogle,
   signOutAdminGoogle,
   subscribeAdminFirebaseAuth,
@@ -68,6 +70,7 @@ import { AdminPasswordStrengthMeter } from './AdminPasswordStrengthMeter';
 import { AdminAssistantBot } from './AdminAssistantBot';
 import { AdminCloudDatabaseSection } from './AdminCloudDatabaseSection';
 import { AdminGstDashboardSection } from './AdminGstDashboardSection';
+import { AdminProfileModal } from './AdminProfileModal';
 import {
   paginateRows,
   SortableTh,
@@ -214,6 +217,7 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [showServerConfig, setShowServerConfig] = useState(false);
+  const [showExpressLogin, setShowExpressLogin] = useState(() => Boolean(getAdminApiBaseUrl()));
   const [serverUrlInput, setServerUrlInput] = useState(() => getAdminApiBaseUrl());
   const [serverUrlError, setServerUrlError] = useState<string | null>(null);
   const [deletingAnnId, setDeletingAnnId] = useState<string | null>(null);
@@ -223,6 +227,7 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [inspectedBusinessId, setInspectedBusinessId] = useState<string | null>(null);
   const [isBotOpen, setIsBotOpen] = useState(false);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [toast, setToast] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   // Live data state
@@ -383,6 +388,11 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
       const code = err?.code || '';
       if (code === 'auth/popup-closed-by-user') {
         setAuthError('Google sign-in popup was closed before completing.');
+      } else if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'admin.one.nexauratech.in';
+        setAuthError(
+          `Domain "${host}" is not yet authorized in Firebase project "${firebaseAdminMeta.projectId}". Add "${host}" (without https://) under Authentication → Settings → Authorized domains, wait 1–2 minutes, and refresh.`
+        );
       } else {
         setAuthError(err?.message || 'Google sign-in failed.');
       }
@@ -517,6 +527,13 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
   const handleAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
+    if (!getAdminApiBaseUrl()) {
+      setShowServerConfig(true);
+      setAuthError(
+        'Email & password login requires a live Express Backend Server URL. For direct Firestore access, click "Sign in with Google (Owner / Admin)" above.'
+      );
+      return;
+    }
     if (!loginUserId.trim() && authStatus?.mode !== 'env_key') {
       setAuthError('Please enter your Admin User ID or Email.');
       return;
@@ -1097,35 +1114,30 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
               <p className="mt-1.5 text-center text-[11px] text-slate-500">
                 Direct shared Firestore access · rajeshkmr.business@gmail.com or /admins
               </p>
-              <div className="my-4 flex items-center gap-3">
-                <div className="h-px flex-1 bg-slate-200" />
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                  Or Express Backend Login
-                </span>
-                <div className="h-px flex-1 bg-slate-200" />
-              </div>
             </div>
 
             {authError && (
               <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
                 <div>{authError}</div>
-                <div className="mt-2 flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => void checkAuthStatus({ manual: true })}
-                    className="inline-flex items-center gap-1 font-semibold text-rose-900 underline underline-offset-2 hover:text-rose-700"
-                  >
-                    <RefreshCw className="h-3 w-3" />
-                    Retry Connection
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowServerConfig((prev) => !prev)}
-                    className="font-semibold text-rose-900 underline underline-offset-2 hover:text-rose-700"
-                  >
-                    {showServerConfig ? 'Hide Server URL' : 'Set Backend URL'}
-                  </button>
-                </div>
+                {showExpressLogin && !authError.includes('Firebase project') && !authError.includes('not authorized') && (
+                  <div className="mt-2 flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => void checkAuthStatus({ manual: true })}
+                      className="inline-flex items-center gap-1 font-semibold text-rose-900 underline underline-offset-2 hover:text-rose-700"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      Retry Connection
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowServerConfig((prev) => !prev)}
+                      className="font-semibold text-rose-900 underline underline-offset-2 hover:text-rose-700"
+                    >
+                      {showServerConfig ? 'Hide Server URL' : 'Set Backend URL'}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1185,8 +1197,18 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
               </form>
             )}
 
-            {isSetupRequired ? (
-              <form onSubmit={handleFirstRunSetup} className="mt-6 space-y-4">
+            {showExpressLogin && (
+              <>
+                <div className="my-4 flex items-center gap-3">
+                  <div className="h-px flex-1 bg-slate-200" />
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Or Express Backend Login
+                  </span>
+                  <div className="h-px flex-1 bg-slate-200" />
+                </div>
+
+                {isSetupRequired ? (
+                  <form onSubmit={handleFirstRunSetup} className="mt-4 space-y-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700">Owner User ID</label>
                   <input
@@ -1292,7 +1314,6 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
                   <input
                     type="text"
                     required={authStatus?.mode !== 'env_key'}
-                    autoFocus
                     autoComplete="username"
                     placeholder="e.g. owner or rajeshkmr.business@gmail.com"
                     value={loginUserId}
@@ -1332,21 +1353,27 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
                   {authSubmitting ? 'Verifying Credentials...' : 'Sign In to Nexaura One Admin'}
                 </button>
               </form>
+                )}
+              </>
             )}
 
-            <div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-3.5 text-[11px] text-slate-500">
-              <span className="truncate pr-2 font-mono">
-                {getAdminApiBaseUrl() || 'No backend URL set'}
-              </span>
+            <div className="mt-5 flex items-center justify-center border-t border-slate-100 pt-3.5 text-[11px] text-slate-500">
               <button
                 type="button"
                 onClick={() => {
+                  const next = !showExpressLogin;
+                  setShowExpressLogin(next);
+                  setShowServerConfig(next && !getAdminApiBaseUrl());
                   setServerUrlInput(getAdminApiBaseUrl());
-                  setShowServerConfig((prev) => !prev);
+                  setAuthError(null);
                 }}
-                className="shrink-0 font-semibold text-slate-700 hover:text-slate-900"
+                className="font-semibold text-slate-600 hover:text-slate-900"
               >
-                {showServerConfig ? 'Close' : 'Server URL'}
+                {showExpressLogin
+                  ? 'Hide Express Backend Login'
+                  : getAdminApiBaseUrl()
+                    ? `Use Express Backend (${getAdminApiBaseUrl()})`
+                    : 'Connect Express Backend Server (Optional)'}
               </button>
             </div>
           </div>
@@ -1443,10 +1470,20 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
         </nav>
 
         <div className="border-t border-slate-200 p-4">
-          <div className="truncate text-xs font-semibold text-slate-900">{adminIdentity.name}</div>
-          <div className="truncate font-mono text-[11px] text-slate-500">
-            @{adminIdentity.userId} · {adminIdentity.role.replace('_', ' ')}
-          </div>
+          <button
+            type="button"
+            onClick={() => setProfileModalOpen(true)}
+            className="flex w-full items-center justify-between gap-2 rounded-lg p-1.5 -mx-1.5 text-left transition-colors hover:bg-slate-100"
+            title="Edit profile & password"
+          >
+            <div className="min-w-0">
+              <div className="truncate text-xs font-semibold text-slate-900">{adminIdentity.name}</div>
+              <div className="truncate font-mono text-[11px] text-slate-500">
+                @{adminIdentity.userId} · {adminIdentity.role.replace('_', ' ')}
+              </div>
+            </div>
+            <UserCog className="h-4 w-4 shrink-0 text-slate-400" />
+          </button>
           <button
             type="button"
             onClick={() => setIsBotOpen(true)}
@@ -1513,6 +1550,17 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
                 type="button"
                 onClick={() => {
                   setMobileMenuOpen(false);
+                  setProfileModalOpen(true);
+                }}
+                className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs font-semibold text-slate-800 hover:bg-slate-100"
+              >
+                <span className="truncate">{adminIdentity.name}</span>
+                <UserCog className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
                   setIsBotOpen(true);
                 }}
                 className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white whitespace-nowrap"
@@ -1564,6 +1612,15 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loadingData ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">Refresh</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setProfileModalOpen(true)}
+              aria-label="Edit profile and password"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              <UserCog className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Profile</span>
             </button>
             <button
               type="button"
@@ -2989,6 +3046,17 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
         summary={overview?.summary}
         onInspectClient={(businessId) => setInspectedBusinessId(businessId)}
         onNavigateSection={(target) => setSection(target)}
+      />
+
+      {/* Admin Profile & Security Edit Modal */}
+      <AdminProfileModal
+        open={profileModalOpen}
+        identity={adminIdentity}
+        onClose={() => setProfileModalOpen(false)}
+        onIdentityUpdated={(nextName) =>
+          setAdminIdentity((prev) => ({ ...prev, name: nextName }))
+        }
+        onToast={pushToast}
       />
 
       {/* New Client Issue Modal */}

@@ -5,6 +5,10 @@ import {
   signInWithPopup,
   signOut,
   onAuthStateChanged,
+  updateProfile,
+  updatePassword,
+  reauthenticateWithPopup,
+  sendPasswordResetEmail,
   User,
 } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
@@ -85,6 +89,76 @@ export async function signOutAdminGoogle() {
 
 export function subscribeAdminFirebaseAuth(callback: (user: User | null) => void) {
   return onAuthStateChanged(adminAuth, callback);
+}
+
+export async function updateAdminFirebaseDisplayName(displayName: string): Promise<string> {
+  const user = adminAuth.currentUser;
+  if (!user) {
+    throw new Error('Please sign in first to update your profile.');
+  }
+  const cleanName = displayName.trim().slice(0, 120);
+  if (!cleanName) {
+    throw new Error('Display name cannot be empty.');
+  }
+  await updateProfile(user, { displayName: cleanName });
+  return cleanName;
+}
+
+export async function updateAdminFirebasePassword(newPassword: string): Promise<void> {
+  const user = adminAuth.currentUser;
+  if (!user) {
+    throw new Error('Please sign in first to update your password.');
+  }
+  if (newPassword.length < 8) {
+    throw new Error('Password must be at least 8 characters.');
+  }
+  try {
+    await updatePassword(user, newPassword);
+  } catch (err: any) {
+    const code = err?.code || '';
+    if (code === 'auth/requires-recent-login') {
+      try {
+        await reauthenticateWithPopup(user, adminGoogleProvider);
+        await updatePassword(user, newPassword);
+        return;
+      } catch (reauthErr: any) {
+        if (reauthErr?.code === 'auth/operation-not-allowed') {
+          throw new Error(
+            'Email/Password sign-in is not enabled in Firebase Authentication. Enable it in Firebase Console → Authentication → Sign-in method to set a password, or use Google Sign-In.'
+          );
+        }
+        throw new Error(
+          reauthErr?.message || 'Please sign out and sign in again before changing your password.'
+        );
+      }
+    }
+    if (code === 'auth/operation-not-allowed') {
+      throw new Error(
+        'Email/Password sign-in is not enabled in Firebase Authentication. Enable it in Firebase Console → Authentication → Sign-in method to set a password.'
+      );
+    }
+    if (code === 'auth/weak-password') {
+      throw new Error('Password is too weak. Use a stronger mix of letters, numbers, and symbols.');
+    }
+    throw new Error(err?.message || 'Could not update password.');
+  }
+}
+
+export async function sendAdminPasswordReset(email: string): Promise<void> {
+  const cleanEmail = email.trim();
+  if (!cleanEmail) {
+    throw new Error('No email address found for your account.');
+  }
+  try {
+    await sendPasswordResetEmail(adminAuth, cleanEmail);
+  } catch (err: any) {
+    if (err?.code === 'auth/operation-not-allowed') {
+      throw new Error(
+        'Email/Password sign-in is not enabled in Firebase Authentication. Enable it in Firebase Console → Authentication → Sign-in method first.'
+      );
+    }
+    throw new Error(err?.message || 'Could not send password reset email.');
+  }
 }
 
 async function testAdminFirestoreConnection() {
