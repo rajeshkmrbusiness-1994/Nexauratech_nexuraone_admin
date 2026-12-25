@@ -31,6 +31,7 @@ import {
   Bot,
   Database,
   Landmark,
+  Trash2,
 } from 'lucide-react';
 import {
   adminApi,
@@ -46,11 +47,19 @@ import {
   TicketStatus,
   setAdminSessionToken,
   setAdminAuthExpiredHandler,
+  setAdminDataMode,
+  isFirestoreAdminMode,
   getAdminApiBaseUrl,
   hasCustomAdminApiBaseUrl,
   setAdminApiBaseUrl,
   resetAdminApiBaseUrl,
 } from '../services/adminApi';
+import {
+  signInAdminGoogle,
+  signOutAdminGoogle,
+  subscribeAdminFirebaseAuth,
+} from '../firebaseAdmin';
+import { verifyFirestoreAdminAccess } from '../services/adminFirestoreService';
 import { AdminClientInspector } from './AdminClientInspector';
 import { AdminAppInstallButton, AdminOfflineBanner } from './AdminAppInstallButton';
 import { AdminTeamSection } from './AdminTeamSection';
@@ -202,10 +211,12 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
   const [showPass, setShowPass] = useState(false);
   const [showConfirmPass, setShowConfirmPass] = useState(false);
   const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [showServerConfig, setShowServerConfig] = useState(false);
   const [serverUrlInput, setServerUrlInput] = useState(() => getAdminApiBaseUrl());
   const [serverUrlError, setServerUrlError] = useState<string | null>(null);
+  const [deletingAnnId, setDeletingAnnId] = useState<string | null>(null);
 
   // Navigation & shell state
   const [section, setSection] = useState<AdminSection>('overview');
@@ -304,10 +315,23 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
   const checkAuthStatus = useCallback(async () => {
     setAuthChecking(true);
     setAuthError(null);
+    const configuredBase = getAdminApiBaseUrl();
+    const isStaticHost =
+      typeof window !== 'undefined' &&
+      (window.location.hostname === 'admin.one.nexauratech.in' ||
+        window.location.hostname.endsWith('.github.io'));
+
+    if (!configuredBase && isStaticHost) {
+      setAuthenticated(false);
+      setAuthChecking(false);
+      return;
+    }
+
     try {
       const status = await adminApi.getAuthStatus();
       setAuthStatus(status);
       if (status.authenticated) {
+        setAdminDataMode('express');
         setAuthenticated(true);
         setAdminIdentity({
           userId: status.session?.userId || status.ownerUserId || 'owner',
@@ -325,6 +349,43 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
       setAuthChecking(false);
     }
   }, []);
+
+  const handleGoogleAdminSignIn = async () => {
+    setAuthError(null);
+    setGoogleSubmitting(true);
+    try {
+      const cred = await signInAdminGoogle();
+      const verified = await verifyFirestoreAdminAccess(cred.user);
+      if (!verified) {
+        await signOutAdminGoogle().catch(() => {});
+        setAuthError(
+          `Account "${cred.user.email || 'unknown'}" is not authorized. Sign in as rajeshkmr.business@gmail.com or an active /admins/{uid} user.`
+        );
+        return;
+      }
+      setAdminDataMode('firestore');
+      setAdminSessionToken(null);
+      setAdminIdentity({
+        userId: verified.userId,
+        name: verified.adminName,
+        email: verified.adminEmail,
+        role: verified.role,
+      });
+      setSection('overview');
+      setAuthenticated(true);
+      setShowServerConfig(false);
+      pushToast('success', `Signed in to shared Firestore as ${verified.adminEmail} (${verified.role}).`);
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (code === 'auth/popup-closed-by-user') {
+        setAuthError('Google sign-in popup was closed before completing.');
+      } else {
+        setAuthError(err?.message || 'Google sign-in failed.');
+      }
+    } finally {
+      setGoogleSubmitting(false);
+    }
+  };
 
   const loadAllConsoleData = useCallback(async () => {
     setLoadingData(true);
@@ -372,6 +433,35 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
   useEffect(() => {
     checkAuthStatus();
   }, [checkAuthStatus]);
+
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = subscribeAdminFirebaseAuth(async (fbUser) => {
+      if (!active || !fbUser || isFirestoreAdminMode()) return;
+      if (authenticated) return;
+      try {
+        const verified = await verifyFirestoreAdminAccess(fbUser);
+        if (!active || !verified) return;
+        setAdminDataMode('firestore');
+        setAdminSessionToken(null);
+        setAdminIdentity({
+          userId: verified.userId,
+          name: verified.adminName,
+          email: verified.adminEmail,
+          role: verified.role,
+        });
+        setAuthError(null);
+        setShowServerConfig(false);
+        setAuthenticated(true);
+      } catch {
+        // Leave user on Sign In screen
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [authenticated]);
 
   useEffect(() => {
     if (authenticated) {
@@ -455,10 +545,13 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
 
   const handleLogout = async () => {
     await adminApi.logout();
+    setAdminDataMode('express');
     setAuthenticated(false);
     setSection('overview');
     setOverview(null);
     setTickets([]);
+    setAnnouncements([]);
+    setFraudCenter(null);
     setInspectedBusinessId(null);
     await checkAuthStatus();
   };
@@ -880,6 +973,19 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
     }
   };
 
+  const handleDeleteAnnouncement = async (id: string) => {
+    setDeletingAnnId(id);
+    try {
+      await adminApi.deleteAnnouncement(id);
+      await loadAllConsoleData();
+      pushToast('success', 'Announcement deleted.');
+    } catch (err: any) {
+      pushToast('error', err?.message || 'Could not delete announcement.');
+    } finally {
+      setDeletingAnnId(null);
+    }
+  };
+
   const openTicketFromElsewhere = (ticketId: string) => {
     setSelectedTicketId(ticketId);
     setTicketFilter('ALL');
@@ -956,6 +1062,45 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
                   ? 'Enter your Admin User ID and configured server admin key to sign in.'
                   : 'Enter your Admin User ID (or email) and password to access client & subscription operations.'}
             </p>
+
+            <div className="mt-5">
+              <button
+                type="button"
+                onClick={() => void handleGoogleAdminSignIn()}
+                disabled={googleSubmitting || authSubmitting}
+                className="flex w-full items-center justify-center gap-2.5 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 shadow-2xs transition hover:bg-slate-50 disabled:opacity-50"
+              >
+                <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+                  />
+                </svg>
+                {googleSubmitting ? 'Verifying Google Account...' : 'Sign in with Google (Owner / Admin)'}
+              </button>
+              <p className="mt-1.5 text-center text-[11px] text-slate-500">
+                Direct shared Firestore access · rajeshkmr.business@gmail.com or /admins
+              </p>
+              <div className="my-4 flex items-center gap-3">
+                <div className="h-px flex-1 bg-slate-200" />
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Or Express Backend Login
+                </span>
+                <div className="h-px flex-1 bg-slate-200" />
+              </div>
+            </div>
 
             {authError && (
               <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
@@ -2645,13 +2790,31 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
                       Recent Broadcasts ({announcements.length})
                     </h3>
                     <div className="mt-2 divide-y divide-slate-200 rounded-lg border border-slate-200">
-                      {announcements.slice(0, 5).map((a) => (
+                      {announcements.slice(0, 15).map((a) => (
                         <div key={a.id} className="px-3.5 py-2.5 text-xs">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-slate-900">{a.title}</span>
-                            <span className="text-slate-500">
-                              {a.targetAudience} · {formatShortDate(a.publishedAt || a.createdAt)}
-                            </span>
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span className="truncate font-semibold text-slate-900">{a.title}</span>
+                              {!a.isPublished && (
+                                <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                  Draft
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex shrink-0 items-center gap-2">
+                              <span className="text-slate-500">
+                                {a.targetAudience} · {formatShortDate(a.publishedAt || a.createdAt)}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={deletingAnnId === a.id}
+                                onClick={() => void handleDeleteAnnouncement(a.id)}
+                                title="Delete announcement"
+                                className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
                           </div>
                           <p className="mt-0.5 text-slate-600">{a.message}</p>
                         </div>

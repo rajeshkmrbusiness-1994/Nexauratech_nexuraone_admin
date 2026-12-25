@@ -2,6 +2,11 @@
 // Security: Admin Bearer session token is held strictly in JS module memory
 // (never persisted to localStorage or sessionStorage).
 
+import { adminFirestoreService } from './adminFirestoreService';
+import { signOutAdminGoogle } from '../firebaseAdmin';
+
+export type AdminDataMode = 'express' | 'firestore';
+
 export type AdminPlanId = 'FREE_TRIAL' | 'BASIC' | 'PRO' | 'ULTRA_PRO';
 export type AdminSubStatus = 'ACTIVE' | 'EXPIRING_SOON' | 'EXPIRED' | 'CANCELLED' | 'TRIAL';
 export type TicketCategory = 'BILLING' | 'SUBSCRIPTION' | 'GST' | 'TECHNICAL' | 'ACCOUNT';
@@ -326,7 +331,20 @@ export interface AdminBotAskResponse {
 }
 
 let memoryAdminToken: string | null = null;
+let currentAdminMode: AdminDataMode = 'express';
 let onAdminAuthExpiredHandler: ((message: string) => void) | null = null;
+
+export function setAdminDataMode(mode: AdminDataMode) {
+  currentAdminMode = mode;
+}
+
+export function getAdminDataMode(): AdminDataMode {
+  return currentAdminMode;
+}
+
+export function isFirestoreAdminMode(): boolean {
+  return currentAdminMode === 'firestore';
+}
 
 export function setAdminSessionToken(token: string | null) {
   memoryAdminToken = token;
@@ -527,6 +545,9 @@ export const adminApi = {
   },
 
   getTeamAccounts() {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.getTeamAccounts();
+    }
     return adminFetch<{ accounts: AdminTeamAccount[] }>('/api/admin/team');
   },
 
@@ -537,6 +558,14 @@ export const adminApi = {
     role: AdminRole;
     password: string;
   }) {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.createTeamAccount({
+        userId: payload.userId,
+        adminName: payload.adminName,
+        adminEmail: payload.adminEmail,
+        role: payload.role,
+      });
+    }
     return adminFetch<{ success: boolean; account: AdminTeamAccount }>('/api/admin/team', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -547,13 +576,35 @@ export const adminApi = {
     id: string,
     payload: { active?: boolean; role?: AdminRole; password?: string; adminName?: string }
   ) {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.updateTeamAccount(id, {
+        active: payload.active,
+        role: payload.role,
+        adminName: payload.adminName,
+      });
+    }
     return adminFetch<{ success: boolean; account: AdminTeamAccount }>(`/api/admin/team/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
     });
   },
 
+  deleteTeamAccount(id: string) {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.deleteTeamAccount(id);
+    }
+    return adminFetch<{ success: boolean }>(`/api/admin/team/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
   async logout() {
+    if (currentAdminMode === 'firestore') {
+      currentAdminMode = 'express';
+      setAdminSessionToken(null);
+      await signOutAdminGoogle().catch(() => {});
+      return;
+    }
     try {
       await adminFetch('/api/admin/auth/logout', { method: 'POST' });
     } finally {
@@ -562,10 +613,16 @@ export const adminApi = {
   },
 
   getOverview() {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.getOverview();
+    }
     return adminFetch<AdminOverviewPayload>('/api/admin/overview');
   },
 
   getReports(params?: { from?: string; to?: string; plan?: string }) {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.getReports(params);
+    }
     const qs = new URLSearchParams();
     if (params?.from) qs.set('from', params.from);
     if (params?.to) qs.set('to', params.to);
@@ -575,6 +632,9 @@ export const adminApi = {
   },
 
   getClientDetail(businessId: string) {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.getClientDetail(businessId);
+    }
     return adminFetch<AdminClientDetailPayload>(`/api/admin/clients/${encodeURIComponent(businessId)}`);
   },
 
@@ -593,6 +653,9 @@ export const adminApi = {
       note?: string;
     }
   ) {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.updateClientSubscription(businessId, payload);
+    }
     return adminFetch<{ success: boolean; subscription: any; paymentRecord: AdminPaymentRow | null }>(
       `/api/admin/clients/${encodeURIComponent(businessId)}/subscription`,
       {
@@ -610,6 +673,9 @@ export const adminApi = {
       rejectionReason?: string;
     }
   ) {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.updateBusinessStatus(businessId, payload);
+    }
     return adminFetch<{ success: boolean; business: any }>(
       `/api/admin/businesses/${encodeURIComponent(businessId)}/status`,
       {
@@ -625,8 +691,12 @@ export const adminApi = {
       title: string;
       message: string;
       type?: 'SYSTEM' | 'REMINDER' | 'ANNOUNCEMENT' | 'PAYMENT' | 'SECURITY';
+      link?: string;
     }
   ) {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.sendClientNotification(businessId, payload);
+    }
     return adminFetch<{ success: boolean; notification: any }>(
       `/api/admin/clients/${encodeURIComponent(businessId)}/notify`,
       {
@@ -637,6 +707,9 @@ export const adminApi = {
   },
 
   getTickets(params?: { status?: string; priority?: string; q?: string }) {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.getTickets(params);
+    }
     const qs = new URLSearchParams();
     if (params?.status && params.status !== 'ALL') qs.set('status', params.status);
     if (params?.priority && params.priority !== 'ALL') qs.set('priority', params.priority);
@@ -656,6 +729,9 @@ export const adminApi = {
     description: string;
     notifyClient?: boolean;
   }) {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.createTicket(payload);
+    }
     return adminFetch<{ success: boolean; ticket: AdminSupportTicket }>('/api/admin/tickets', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -673,6 +749,9 @@ export const adminApi = {
       isInternal?: boolean;
     }
   ) {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.updateTicket(ticketId, payload);
+    }
     return adminFetch<{ success: boolean; ticket: AdminSupportTicket }>(
       `/api/admin/tickets/${encodeURIComponent(ticketId)}`,
       {
@@ -683,10 +762,16 @@ export const adminApi = {
   },
 
   getFraudCenter() {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.getFraudCenter();
+    }
     return adminFetch<AdminFraudCenterPayload>('/api/admin/fraud-center');
   },
 
   resolveFraudAlert(alertId: string, payload: { status: 'RESOLVED' | 'INVESTIGATING' | 'DISMISSED'; notes?: string }) {
+    if (currentAdminMode === 'firestore') {
+      return Promise.resolve({ success: true, alert: { id: alertId, ...payload } });
+    }
     return adminFetch<{ success: boolean; alert: any }>(
       `/api/admin/fraud-alerts/${encodeURIComponent(alertId)}/resolve`,
       {
@@ -697,6 +782,9 @@ export const adminApi = {
   },
 
   getAnnouncements() {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.getAnnouncements();
+    }
     return adminFetch<{ announcements: AdminAnnouncement[] }>('/api/admin/announcements');
   },
 
@@ -707,6 +795,9 @@ export const adminApi = {
     targetAudience: string;
     publishImmediately?: boolean;
   }) {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.createAnnouncement(payload);
+    }
     return adminFetch<{ success: boolean; announcement: AdminAnnouncement }>('/api/admin/announcements', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -714,19 +805,38 @@ export const adminApi = {
   },
 
   publishAnnouncement(id: string) {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.publishAnnouncement(id);
+    }
     return adminFetch<{ success: boolean; deliveredCount?: number }>(
       `/api/admin/announcements/${encodeURIComponent(id)}/publish`,
       { method: 'POST' }
     );
   },
 
+  deleteAnnouncement(id: string) {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.deleteAnnouncement(id);
+    }
+    return adminFetch<{ success: boolean }>(
+      `/api/admin/announcements/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    );
+  },
+
   triggerExpiryReminders() {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.triggerExpiryReminders();
+    }
     return adminFetch<{ success?: boolean; evaluatedCount: number; remindersSent: number }>('/api/reminders/check', {
       method: 'POST',
     });
   },
 
   askBot(payload: { question: string; history?: AdminBotHistoryItem[]; gstRate?: number }) {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.askBot(payload);
+    }
     return adminFetch<AdminBotAskResponse>('/api/admin/bot/ask', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -734,6 +844,9 @@ export const adminApi = {
   },
 
   getCloudFleet() {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.getCloudFleet();
+    }
     return adminFetch<AdminCloudFleetPayload>('/api/admin/cloud/fleet');
   },
 
@@ -768,6 +881,15 @@ export const adminApi = {
       createdBy?: string;
     }>;
   }) {
+    if (currentAdminMode === 'firestore') {
+      return Promise.resolve({
+        success: true,
+        restoredClients: 0,
+        restoredTickets: 0,
+        restoredAnnouncements: 0,
+        message: 'You are already connected directly to the live shared Firestore database.',
+      });
+    }
     return adminFetch<AdminCloudRestoreResponse>('/api/admin/cloud/restore', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -775,6 +897,9 @@ export const adminApi = {
   },
 
   getGstDashboard(params?: { startDate?: string; endDate?: string; category?: string }) {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.getGstDashboard(params);
+    }
     const qs = new URLSearchParams();
     if (params?.startDate) qs.set('startDate', params.startDate);
     if (params?.endDate) qs.set('endDate', params.endDate);
@@ -784,6 +909,9 @@ export const adminApi = {
   },
 
   getBusinessCategoryGstReport(businessId: string, params?: { startDate?: string; endDate?: string }) {
+    if (currentAdminMode === 'firestore') {
+      return adminFirestoreService.getBusinessCategoryGstReport(businessId, params);
+    }
     const qs = new URLSearchParams();
     if (params?.startDate) qs.set('startDate', params.startDate);
     if (params?.endDate) qs.set('endDate', params.endDate);

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { UserPlus, ShieldCheck, KeyRound, CheckCircle2, Ban, RefreshCw, Search, X, Eye, EyeOff } from 'lucide-react';
-import { adminApi, AdminRole, AdminTeamAccount } from '../services/adminApi';
+import { UserPlus, ShieldCheck, KeyRound, CheckCircle2, Ban, RefreshCw, Search, X, Eye, EyeOff, Trash2 } from 'lucide-react';
+import { adminApi, AdminRole, AdminTeamAccount, isFirestoreAdminMode } from '../services/adminApi';
 import { AdminPasswordStrengthMeter } from './AdminPasswordStrengthMeter';
 import {
   paginateRows,
@@ -23,6 +23,7 @@ function formatDate(iso?: string): string {
 }
 
 export const AdminTeamSection: React.FC<AdminTeamSectionProps> = ({ currentUserId, onToast }) => {
+  const firestoreMode = isFirestoreAdminMode();
   const [accounts, setAccounts] = useState<AdminTeamAccount[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -96,8 +97,13 @@ export const AdminTeamSection: React.FC<AdminTeamSectionProps> = ({ currentUserI
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!userId.trim() || !adminName.trim() || !adminEmail.trim() || password.length < 8) {
-      onToast('error', 'Fill all fields with a password of at least 8 characters.');
+    if (!userId.trim() || !adminName.trim() || !adminEmail.trim() || (!firestoreMode && password.length < 8)) {
+      onToast(
+        'error',
+        firestoreMode
+          ? 'Please enter Firebase UID, full name, and email.'
+          : 'Fill all fields with a password of at least 8 characters.'
+      );
       return;
     }
     setCreating(true);
@@ -107,7 +113,7 @@ export const AdminTeamSection: React.FC<AdminTeamSectionProps> = ({ currentUserI
         adminName: adminName.trim(),
         adminEmail: adminEmail.trim(),
         role,
-        password,
+        password: firestoreMode ? 'google-auth-uid' : password,
       });
       setUserId('');
       setAdminName('');
@@ -130,6 +136,19 @@ export const AdminTeamSection: React.FC<AdminTeamSectionProps> = ({ currentUserI
       onToast('success', `${acc.userId} ${acc.active ? 'deactivated' : 'reactivated'}.`);
     } catch (err: any) {
       onToast('error', err?.message || 'Could not update account status.');
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const handleDeleteAdmin = async (acc: AdminTeamAccount) => {
+    setSavingId(acc.id);
+    try {
+      await adminApi.deleteTeamAccount(acc.id);
+      await loadAccounts();
+      onToast('success', `Removed admin "${acc.adminEmail || acc.userId}".`);
+    } catch (err: any) {
+      onToast('error', err?.message || 'Could not remove admin.');
     } finally {
       setSavingId(null);
     }
@@ -163,17 +182,21 @@ export const AdminTeamSection: React.FC<AdminTeamSectionProps> = ({ currentUserI
           <h2 className="text-sm font-semibold text-slate-900">Create Admin / Support Staff Login</h2>
         </div>
         <p className="mt-1 text-xs text-slate-500">
-          Issue separate User ID &amp; Password credentials for support staff or billing managers to sign in to the Nexaura Admin App.
+          {firestoreMode
+            ? 'Add authorized Google Sign-In admins by their Firebase UID (/admins/{uid}).'
+            : 'Issue separate User ID & Password credentials for support staff or billing managers to sign in to the Nexaura Admin App.'}
         </p>
 
         <form onSubmit={handleCreate} className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <div>
-            <label className="block text-xs font-semibold text-slate-700">User ID</label>
+            <label className="block text-xs font-semibold text-slate-700">
+              {firestoreMode ? 'Firebase Auth UID' : 'User ID'}
+            </label>
             <input
               type="text"
               required
               minLength={3}
-              placeholder="e.g. support.karthik"
+              placeholder={firestoreMode ? 'e.g. aBcDeFg123456...' : 'e.g. support.karthik'}
               value={userId}
               onChange={(e) => setUserId(e.target.value)}
               className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-slate-900 focus:outline-none"
@@ -213,29 +236,31 @@ export const AdminTeamSection: React.FC<AdminTeamSectionProps> = ({ currentUserI
               <option value="OWNER">Owner (Full Admin &amp; Team Control)</option>
             </select>
           </div>
-          <div>
-            <label className="block text-xs font-semibold text-slate-700">Initial Password (min 8 chars)</label>
-            <div className="relative mt-1">
-              <input
-                type={showPassword ? 'text' : 'password'}
-                required
-                minLength={8}
-                placeholder="Set strong password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 pr-9 text-sm focus:border-slate-900 focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword((v) => !v)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
-                className="absolute right-2.5 top-2 p-0.5 text-slate-400 hover:text-slate-700"
-              >
-                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </button>
+          {!firestoreMode && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Initial Password (min 8 chars)</label>
+              <div className="relative mt-1">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  placeholder="Set strong password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 pr-9 text-sm focus:border-slate-900 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-2 p-0.5 text-slate-400 hover:text-slate-700"
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+              <AdminPasswordStrengthMeter password={password} />
             </div>
-            <AdminPasswordStrengthMeter password={password} />
-          </div>
+          )}
           <div className="flex items-end">
             <button
               type="submit"
@@ -367,30 +392,45 @@ export const AdminTeamSection: React.FC<AdminTeamSectionProps> = ({ currentUserI
                         </td>
                         <td className="px-4 py-3 text-right">
                           <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setResetTargetId(resetTargetId === acc.id ? null : acc.id);
-                                setResetPasswordVal('');
-                              }}
-                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                            >
-                              <KeyRound className="h-3 w-3" />
-                              Reset Password
-                            </button>
-                            {!isSelf && (
+                            {!firestoreMode && (
                               <button
                                 type="button"
-                                disabled={savingId === acc.id}
-                                onClick={() => handleToggleActive(acc)}
-                                className={`rounded-md px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${
-                                  acc.active
-                                    ? 'border border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100'
-                                    : 'border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                                }`}
+                                onClick={() => {
+                                  setResetTargetId(resetTargetId === acc.id ? null : acc.id);
+                                  setResetPasswordVal('');
+                                }}
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                               >
-                                {acc.active ? 'Disable' : 'Enable'}
+                                <KeyRound className="h-3 w-3" />
+                                Reset Password
                               </button>
+                            )}
+                            {!isSelf && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={savingId === acc.id}
+                                  onClick={() => handleToggleActive(acc)}
+                                  className={`rounded-md px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${
+                                    acc.active
+                                      ? 'border border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100'
+                                      : 'border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                  }`}
+                                >
+                                  {acc.active ? 'Disable' : 'Enable'}
+                                </button>
+                                {firestoreMode && (
+                                  <button
+                                    type="button"
+                                    disabled={savingId === acc.id}
+                                    onClick={() => void handleDeleteAdmin(acc)}
+                                    title="Remove admin from /admins"
+                                    className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </>
                             )}
                           </div>
                         </td>
