@@ -148,10 +148,7 @@ function resolveVerificationStatus(raw: unknown): AdminClientRow['verificationSt
 function requireSignedInAdminUser(): User {
   const user = adminAuth.currentUser;
   if (!user || !user.uid) {
-    throw new Error('Please sign in with your verified Owner or Admin Google account.');
-  }
-  if (!user.emailVerified) {
-    throw new Error('A verified Google email address is required for Admin Firestore access.');
+    throw new Error('Please sign in with your authorized Owner or Admin account.');
   }
   return user;
 }
@@ -162,21 +159,23 @@ export interface VerifiedFirestoreAdminIdentity {
   adminName: string;
   adminEmail: string;
   role: AdminRole;
+  emailVerified: boolean;
 }
 
 export async function verifyFirestoreAdminAccess(
   user: User
 ): Promise<VerifiedFirestoreAdminIdentity | null> {
-  if (!user?.uid || !user.emailVerified) return null;
+  if (!user?.uid) return null;
 
   const email = (user.email || '').trim().toLowerCase();
-  if (email === PRIMARY_OWNER_EMAIL) {
+  if (email === PRIMARY_OWNER_EMAIL && user.emailVerified) {
     return {
       uid: user.uid,
       userId: user.uid,
       adminName: user.displayName || 'Nexaura Owner',
       adminEmail: user.email || PRIMARY_OWNER_EMAIL,
       role: 'OWNER',
+      emailVerified: true,
     };
   }
 
@@ -193,6 +192,7 @@ export async function verifyFirestoreAdminAccess(
       adminName: String(data.adminName || data.name || user.displayName || 'Admin Staff'),
       adminEmail: String(data.adminEmail || data.email || user.email || ''),
       role,
+      emailVerified: Boolean(user.emailVerified),
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

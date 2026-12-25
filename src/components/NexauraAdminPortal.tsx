@@ -57,11 +57,17 @@ import {
 } from '../services/adminApi';
 import {
   firebaseAdminMeta,
+  sendAdminPasswordReset,
+  signInAdminEmailPassword,
   signInAdminGoogle,
   signOutAdminGoogle,
   subscribeAdminFirebaseAuth,
 } from '../firebaseAdmin';
 import { verifyFirestoreAdminAccess } from '../services/adminFirestoreService';
+import {
+  getDeviceLockConfig,
+  isDeviceLockActive,
+} from '../services/adminDeviceLock';
 import { AdminClientInspector } from './AdminClientInspector';
 import { AdminAppInstallButton, AdminOfflineBanner } from './AdminAppInstallButton';
 import { AdminTeamSection } from './AdminTeamSection';
@@ -71,6 +77,7 @@ import { AdminAssistantBot } from './AdminAssistantBot';
 import { AdminCloudDatabaseSection } from './AdminCloudDatabaseSection';
 import { AdminGstDashboardSection } from './AdminGstDashboardSection';
 import { AdminProfileModal } from './AdminProfileModal';
+import { AdminAppLockScreen } from './AdminAppLockScreen';
 import {
   paginateRows,
   SortableTh,
@@ -216,11 +223,18 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authInfo, setAuthInfo] = useState<string | null>(null);
   const [showServerConfig, setShowServerConfig] = useState(false);
   const [showExpressLogin, setShowExpressLogin] = useState(() => Boolean(getAdminApiBaseUrl()));
   const [serverUrlInput, setServerUrlInput] = useState(() => getAdminApiBaseUrl());
   const [serverUrlError, setServerUrlError] = useState<string | null>(null);
   const [deletingAnnId, setDeletingAnnId] = useState<string | null>(null);
+  const [sendingResetLink, setSendingResetLink] = useState(false);
+
+  // Device lock (MPIN / Biometric) state
+  const [appLocked, setAppLocked] = useState(false);
+  const [hasDeviceLock, setHasDeviceLock] = useState(false);
+  const hiddenAtRef = React.useRef<number | null>(null);
 
   // Navigation & shell state
   const [section, setSection] = useState<AdminSection>('overview');
@@ -401,6 +415,103 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
     }
   };
 
+  const handleFirebaseEmailSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    setAuthInfo(null);
+    const email = loginUserId.trim();
+    if (!email || !loginPasscode) {
+      setAuthError('Please enter your Email ID and Password.');
+      return;
+    }
+    setAuthSubmitting(true);
+    try {
+      const cred = await signInAdminEmailPassword(email, loginPasscode);
+      const verified = await verifyFirestoreAdminAccess(cred.user);
+      if (!verified) {
+        await signOutAdminGoogle().catch(() => {});
+        setAuthError(
+          `Account "${cred.user.email || email}" is not authorized for Nexaura Admin. Ask the Owner to add your account under Admin Team & Logins.`
+        );
+        return;
+      }
+      setAdminDataMode('firestore');
+      setAdminSessionToken(null);
+      setAdminIdentity({
+        userId: verified.userId,
+        name: verified.adminName,
+        email: verified.adminEmail,
+        role: verified.role,
+      });
+      setHasDeviceLock(isDeviceLockActive(verified.userId));
+      setAppLocked(false);
+      setSection('overview');
+      setLoginPasscode('');
+      setAuthenticated(true);
+      setShowServerConfig(false);
+      pushToast('success', `Signed in as ${verified.adminName} (${verified.role.replace('_', ' ')}).`);
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'admin.one.nexauratech.in';
+        setAuthError(
+          `Domain "${host}" is not yet authorized in Firebase project "${firebaseAdminMeta.projectId}". Add "${host}" (without https://) under Authentication → Settings → Authorized domains.`
+        );
+      } else {
+        setAuthError(err?.message || 'Email & password sign-in failed.');
+      }
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    setAuthError(null);
+    setAuthInfo(null);
+    const email = loginUserId.trim();
+    if (!email || !email.includes('@')) {
+      setAuthError('Enter your Email ID above first, then click Forgot Password.');
+      return;
+    }
+    setSendingResetLink(true);
+    try {
+      await sendAdminPasswordReset(email);
+      setAuthInfo(`Password reset link sent to ${email}. Check your inbox and spam folder.`);
+    } catch (err: any) {
+      setAuthError(err?.message || 'Could not send password reset email.');
+    } finally {
+      setSendingResetLink(false);
+    }
+  };
+
+  const refreshDeviceLockState = useCallback(() => {
+    setHasDeviceLock(isDeviceLockActive(adminIdentity.userId));
+  }, [adminIdentity.userId]);
+
+  useEffect(() => {
+    if (authenticated) {
+      setHasDeviceLock(isDeviceLockActive(adminIdentity.userId));
+    }
+  }, [authenticated, adminIdentity.userId]);
+
+  useEffect(() => {
+    if (!authenticated || !hasDeviceLock) return;
+    const onVisibility = () => {
+      const cfg = getDeviceLockConfig(adminIdentity.userId);
+      if (!cfg?.autoLockOnResume) return;
+      if (document.hidden) {
+        hiddenAtRef.current = Date.now();
+      } else if (hiddenAtRef.current && Date.now() - hiddenAtRef.current >= 120_000) {
+        hiddenAtRef.current = null;
+        setAppLocked(true);
+      } else {
+        hiddenAtRef.current = null;
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [authenticated, hasDeviceLock, adminIdentity.userId]);
+
   const loadAllConsoleData = useCallback(async () => {
     setLoadingData(true);
     setDataError(null);
@@ -464,6 +575,9 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
           email: verified.adminEmail,
           role: verified.role,
         });
+        const lockEnabled = isDeviceLockActive(verified.userId);
+        setHasDeviceLock(lockEnabled);
+        setAppLocked(lockEnabled);
         setAuthError(null);
         setShowServerConfig(false);
         setAuthenticated(true);
@@ -478,10 +592,10 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
   }, [authenticated]);
 
   useEffect(() => {
-    if (authenticated) {
+    if (authenticated && !appLocked) {
       loadAllConsoleData();
     }
-  }, [authenticated, loadAllConsoleData]);
+  }, [authenticated, appLocked, loadAllConsoleData]);
 
   // Auth handlers
   const handleFirstRunSetup = async (e: React.FormEvent) => {
@@ -568,6 +682,7 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
     await adminApi.logout();
     setAdminDataMode('express');
     setAuthenticated(false);
+    setAppLocked(false);
     setSection('overview');
     setOverview(null);
     setTickets([]);
@@ -1112,9 +1227,15 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
                 {googleSubmitting ? 'Verifying Google Account...' : 'Sign in with Google (Owner / Admin)'}
               </button>
               <p className="mt-1.5 text-center text-[11px] text-slate-500">
-                Direct shared Firestore access · rajeshkmr.business@gmail.com or /admins
+                Owner, Cash / Billing Manager &amp; Support Staff access
               </p>
             </div>
+
+            {authInfo && (
+              <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
+                {authInfo}
+              </div>
+            )}
 
             {authError && (
               <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
@@ -1139,6 +1260,75 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
                   </div>
                 )}
               </div>
+            )}
+
+            {!showExpressLogin && (
+              <>
+                <div className="my-4 flex items-center gap-3">
+                  <div className="h-px flex-1 bg-slate-200" />
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Or Email &amp; Password Login
+                  </span>
+                  <div className="h-px flex-1 bg-slate-200" />
+                </div>
+
+                <form onSubmit={(e) => void handleFirebaseEmailSignIn(e)} className="space-y-3.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700">Email ID</label>
+                    <input
+                      type="email"
+                      required
+                      autoComplete="email"
+                      placeholder="owner or staff email (e.g. cash@nexauratech.in)"
+                      value={loginUserId}
+                      onChange={(e) => setLoginUserId(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm focus:border-slate-900 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <label className="block text-xs font-semibold text-slate-700">Password</label>
+                      <button
+                        type="button"
+                        disabled={sendingResetLink}
+                        onClick={() => void handleForgotPassword()}
+                        className="text-[11px] font-semibold text-emerald-700 hover:text-emerald-900 disabled:opacity-50"
+                      >
+                        {sendingResetLink ? 'Sending...' : 'Forgot Password?'}
+                      </button>
+                    </div>
+                    <div className="relative mt-1">
+                      <input
+                        type={showPass ? 'text' : 'password'}
+                        required
+                        autoComplete="current-password"
+                        placeholder="Enter your password"
+                        value={loginPasscode}
+                        onChange={(e) => setLoginPasscode(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 pr-10 text-sm focus:border-slate-900 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPass((v) => !v)}
+                        aria-label="Toggle password visibility"
+                        className="absolute right-2.5 top-2.5 p-0.5 text-slate-400 hover:text-slate-700"
+                      >
+                        {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={authSubmitting || googleSubmitting}
+                    className="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    {authSubmitting ? 'Signing in...' : 'Sign In with Email & Password'}
+                  </button>
+                  <p className="text-center text-[11px] text-slate-500">
+                    Cash / Billing &amp; Support staff logins are created by Owner in Admin Team.
+                  </p>
+                </form>
+              </>
             )}
 
             {showServerConfig && (
@@ -1386,6 +1576,16 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
     );
   }
 
+  if (appLocked) {
+    return (
+      <AdminAppLockScreen
+        identity={adminIdentity}
+        onUnlock={() => setAppLocked(false)}
+        onSignOut={() => void handleLogout()}
+      />
+    );
+  }
+
   const summary = overview?.summary;
   const openTicketsTotal = (summary?.openTicketsCount || 0) + (summary?.inProgressTicketsCount || 0);
   const attentionClients = (overview?.clients || []).filter(
@@ -1622,6 +1822,18 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
               <UserCog className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Profile</span>
             </button>
+            {hasDeviceLock && (
+              <button
+                type="button"
+                onClick={() => setAppLocked(true)}
+                aria-label="Lock Admin App"
+                title="Lock with MPIN / Biometric"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              >
+                <Lock className="h-3.5 w-3.5 text-emerald-600" />
+                <span className="hidden sm:inline">Lock</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleLogout}
@@ -3056,6 +3268,7 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
         onIdentityUpdated={(nextName) =>
           setAdminIdentity((prev) => ({ ...prev, name: nextName }))
         }
+        onDeviceLockChanged={refreshDeviceLockState}
         onToast={pushToast}
       />
 

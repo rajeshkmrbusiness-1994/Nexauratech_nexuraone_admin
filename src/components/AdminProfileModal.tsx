@@ -4,9 +4,12 @@ import {
   Copy,
   Eye,
   EyeOff,
+  Fingerprint,
   KeyRound,
+  Lock,
   Mail,
   ShieldCheck,
+  Trash2,
   User as UserIcon,
   X,
 } from 'lucide-react';
@@ -19,6 +22,16 @@ import {
   sendAdminPasswordReset,
   updateAdminFirebasePassword,
 } from '../firebaseAdmin';
+import {
+  configureDeviceMpin,
+  DeviceLockConfig,
+  disableDeviceBiometric,
+  disableDeviceMpin,
+  enableDeviceBiometric,
+  getDeviceLockConfig,
+  isPlatformBiometricAvailable,
+  setDeviceAutoLock,
+} from '../services/adminDeviceLock';
 import { AdminPasswordStrengthMeter } from './AdminPasswordStrengthMeter';
 
 interface AdminProfileModalProps {
@@ -31,6 +44,7 @@ interface AdminProfileModalProps {
   };
   onClose: () => void;
   onIdentityUpdated: (nextName: string) => void;
+  onDeviceLockChanged?: () => void;
   onToast: (kind: 'success' | 'error', text: string) => void;
 }
 
@@ -45,6 +59,7 @@ export const AdminProfileModal: React.FC<AdminProfileModalProps> = ({
   identity,
   onClose,
   onIdentityUpdated,
+  onDeviceLockChanged,
   onToast,
 }) => {
   const firestoreMode = isFirestoreAdminMode();
@@ -59,6 +74,14 @@ export const AdminProfileModal: React.FC<AdminProfileModalProps> = ({
   const [savingPassword, setSavingPassword] = useState(false);
   const [sendingReset, setSendingReset] = useState(false);
 
+  // Device Lock (MPIN & Biometric) state
+  const [lockCfg, setLockCfg] = useState<DeviceLockConfig | null>(null);
+  const [biometricAvailable, setBiometricAvailable] = useState(false);
+  const [mpinValue, setMpinValue] = useState('');
+  const [mpinConfirm, setMpinConfirm] = useState('');
+  const [savingMpin, setSavingMpin] = useState(false);
+  const [savingBiometric, setSavingBiometric] = useState(false);
+
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const [copiedUid, setCopiedUid] = useState(false);
 
@@ -69,10 +92,14 @@ export const AdminProfileModal: React.FC<AdminProfileModalProps> = ({
       setConfirmPassword('');
       setShowNewPassword(false);
       setShowConfirmPassword(false);
+      setMpinValue('');
+      setMpinConfirm('');
+      setLockCfg(getDeviceLockConfig(identity.userId));
       setFeedback(null);
       setCopiedUid(false);
+      void isPlatformBiometricAvailable().then((ok) => setBiometricAvailable(ok));
     }
-  }, [open, identity.name]);
+  }, [open, identity.name, identity.userId]);
 
   if (!open) return null;
 
@@ -157,6 +184,79 @@ export const AdminProfileModal: React.FC<AdminProfileModalProps> = ({
       setSendingReset(false);
     }
   };
+
+  const handleSaveMpin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    if (!/^\d{4}$|^\d{6}$/.test(mpinValue.trim())) {
+      setFeedback({ kind: 'error', text: 'MPIN must be exactly 4 or 6 digits.' });
+      return;
+    }
+    if (mpinValue.trim() !== mpinConfirm.trim()) {
+      setFeedback({ kind: 'error', text: 'MPIN entries do not match.' });
+      return;
+    }
+    setSavingMpin(true);
+    try {
+      const updated = await configureDeviceMpin({
+        userId: identity.userId,
+        email: identity.email,
+        name: identity.name,
+        pin: mpinValue.trim(),
+      });
+      setLockCfg(updated);
+      setMpinValue('');
+      setMpinConfirm('');
+      onDeviceLockChanged?.();
+      showStatus('success', `${updated.mpinLength}-digit MPIN enabled on this device.`);
+    } catch (err: any) {
+      showStatus('error', err?.message || 'Could not save MPIN.');
+    } finally {
+      setSavingMpin(false);
+    }
+  };
+
+  const handleDisableMpin = () => {
+    const updated = disableDeviceMpin(identity.userId);
+    setLockCfg(updated);
+    onDeviceLockChanged?.();
+    showStatus('success', 'MPIN removed from this device.');
+  };
+
+  const handleToggleBiometric = async () => {
+    setFeedback(null);
+    if (lockCfg?.biometricEnabled) {
+      const updated = disableDeviceBiometric(identity.userId);
+      setLockCfg(updated);
+      onDeviceLockChanged?.();
+      showStatus('success', 'Biometric unlock disabled on this device.');
+      return;
+    }
+    setSavingBiometric(true);
+    try {
+      const updated = await enableDeviceBiometric({
+        userId: identity.userId,
+        email: identity.email,
+        name: identity.name,
+      });
+      setLockCfg(updated);
+      onDeviceLockChanged?.();
+      showStatus('success', 'Biometric unlock (Fingerprint / Face ID) enabled on this device.');
+    } catch (err: any) {
+      showStatus('error', err?.message || 'Could not enable biometric unlock.');
+    } finally {
+      setSavingBiometric(false);
+    }
+  };
+
+  const handleToggleAutoLock = (checked: boolean) => {
+    setDeviceAutoLock(identity.userId, checked);
+    setLockCfg(getDeviceLockConfig(identity.userId));
+    onDeviceLockChanged?.();
+  };
+
+  const hasMpin = Boolean(lockCfg?.mpinHash && lockCfg?.mpinSalt);
+  const hasBiometric = Boolean(lockCfg?.biometricEnabled && lockCfg?.biometricCredentialId);
 
   return (
     <div
@@ -355,6 +455,120 @@ export const AdminProfileModal: React.FC<AdminProfileModalProps> = ({
               </button>
             </div>
           </form>
+
+          {/* Mobile App Lock: MPIN & Biometric */}
+          <div className="space-y-4 rounded-xl border border-slate-200 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                <Lock className="h-4 w-4 text-emerald-600" />
+                Mobile App Lock (MPIN &amp; Biometric)
+              </div>
+              {(hasMpin || hasBiometric) && (
+                <span className="text-[11px] font-semibold text-emerald-700">Active on this device</span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Adds a fast device-only unlock screen when you reopen the Admin app. Your MPIN is salted and hashed locally; biometrics never leave your phone.
+            </p>
+
+            {/* Biometric Toggle */}
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <Fingerprint className={`h-5 w-5 shrink-0 ${hasBiometric ? 'text-emerald-600' : 'text-slate-400'}`} />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-900">Fingerprint / Face ID</div>
+                  <div className="text-[11px] text-slate-500">
+                    {biometricAvailable
+                      ? hasBiometric
+                        ? 'Enabled for quick unlock'
+                        : 'Available on this device'
+                      : 'Not supported on this browser or origin'}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={savingBiometric || (!biometricAvailable && !hasBiometric)}
+                onClick={() => void handleToggleBiometric()}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap disabled:opacity-50 ${
+                  hasBiometric
+                    ? 'border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                    : 'bg-slate-900 text-white hover:bg-slate-800'
+                }`}
+              >
+                {savingBiometric ? 'Working...' : hasBiometric ? 'Disable' : 'Enable'}
+              </button>
+            </div>
+
+            {/* MPIN Setup Form */}
+            <form onSubmit={handleSaveMpin} className="space-y-3 border-t border-slate-100 pt-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-800">
+                  {hasMpin ? `Change ${lockCfg?.mpinLength}-digit MPIN` : 'Set 4 or 6-digit MPIN'}
+                </span>
+                {hasMpin && (
+                  <button
+                    type="button"
+                    onClick={handleDisableMpin}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 hover:text-rose-800"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    Remove MPIN
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600">New MPIN</label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    maxLength={6}
+                    placeholder="4 or 6 digits"
+                    value={mpinValue}
+                    onChange={(e) => setMpinValue(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-center font-mono text-sm tracking-widest text-slate-900 focus:border-slate-900 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600">Confirm MPIN</label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    maxLength={6}
+                    placeholder="Re-enter MPIN"
+                    value={mpinConfirm}
+                    onChange={(e) => setMpinConfirm(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-center font-mono text-sm tracking-widest text-slate-900 focus:border-slate-900 focus:outline-none"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {(hasMpin || hasBiometric) ? (
+                  <label className="inline-flex items-center gap-2 text-[11px] font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(lockCfg?.autoLockOnResume)}
+                      onChange={(e) => handleToggleAutoLock(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    Auto-lock after 2 min in background
+                  </label>
+                ) : (
+                  <span />
+                )}
+                <button
+                  type="submit"
+                  disabled={savingMpin || mpinValue.length < 4 || mpinConfirm.length < 4}
+                  className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {savingMpin ? 'Saving...' : hasMpin ? 'Update MPIN' : 'Save MPIN'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       </div>
     </div>

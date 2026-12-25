@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { UserPlus, ShieldCheck, KeyRound, CheckCircle2, Ban, RefreshCw, Search, X, Eye, EyeOff, Trash2 } from 'lucide-react';
+import { UserPlus, ShieldCheck, KeyRound, CheckCircle2, Ban, RefreshCw, Search, X, Eye, EyeOff, Trash2, Mail } from 'lucide-react';
 import { adminApi, AdminRole, AdminTeamAccount, isFirestoreAdminMode } from '../services/adminApi';
+import { createFirebaseStaffAuthAccount, sendAdminPasswordReset } from '../firebaseAdmin';
 import { AdminPasswordStrengthMeter } from './AdminPasswordStrengthMeter';
 import {
   paginateRows,
@@ -36,10 +37,11 @@ export const AdminTeamSection: React.FC<AdminTeamSectionProps> = ({ currentUserI
   const teamSort = useTableSort<'userId' | 'role' | 'active' | 'lastLoginAt'>('userId', 'asc');
 
   // Create staff form
+  const [provisionMode, setProvisionMode] = useState<'email_password' | 'existing_uid'>('email_password');
   const [userId, setUserId] = useState('');
   const [adminName, setAdminName] = useState('');
   const [adminEmail, setAdminEmail] = useState('');
-  const [role, setRole] = useState<AdminRole>('SUPPORT_AGENT');
+  const [role, setRole] = useState<AdminRole>('BILLING_MANAGER');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -97,34 +99,70 @@ export const AdminTeamSection: React.FC<AdminTeamSectionProps> = ({ currentUserI
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!userId.trim() || !adminName.trim() || !adminEmail.trim() || (!firestoreMode && password.length < 8)) {
-      onToast(
-        'error',
-        firestoreMode
-          ? 'Please enter Firebase UID, full name, and email.'
-          : 'Fill all fields with a password of at least 8 characters.'
-      );
+    const creatingEmailAccount = !firestoreMode || provisionMode === 'email_password';
+    if (!adminName.trim() || !adminEmail.trim()) {
+      onToast('error', 'Please enter full name and email address.');
       return;
     }
+    if (firestoreMode && provisionMode === 'existing_uid' && !userId.trim()) {
+      onToast('error', 'Please enter the staff member Firebase Auth UID.');
+      return;
+    }
+    if (creatingEmailAccount && password.length < 8) {
+      onToast('error', 'Please set an initial password of at least 8 characters.');
+      return;
+    }
+
     setCreating(true);
     try {
+      let resolvedUserId = userId.trim();
+      if (firestoreMode && provisionMode === 'email_password') {
+        const createdAuth = await createFirebaseStaffAuthAccount({
+          email: adminEmail.trim(),
+          password,
+          displayName: adminName.trim(),
+        });
+        resolvedUserId = createdAuth.uid;
+      }
+
       const res = await adminApi.createTeamAccount({
-        userId: userId.trim(),
+        userId: resolvedUserId,
         adminName: adminName.trim(),
         adminEmail: adminEmail.trim(),
         role,
-        password: firestoreMode ? 'google-auth-uid' : password,
+        password: creatingEmailAccount ? password : 'google-auth-uid',
       });
       setUserId('');
       setAdminName('');
       setAdminEmail('');
       setPassword('');
       await loadAccounts();
-      onToast('success', `Created admin login "${res.account.userId}" (${res.account.role}).`);
+      onToast(
+        'success',
+        firestoreMode && provisionMode === 'email_password'
+          ? `Staff login created for ${res.account.adminEmail} (${res.account.role.replace('_', ' ')}). They can sign in now with Email & Password.`
+          : `Authorized admin login "${res.account.userId}" (${res.account.role.replace('_', ' ')}).`
+      );
     } catch (err: any) {
       onToast('error', err?.message || 'Could not create staff admin login.');
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleSendResetLink = async (acc: AdminTeamAccount) => {
+    if (!acc.adminEmail) {
+      onToast('error', 'No email address saved for this staff account.');
+      return;
+    }
+    setSavingId(acc.id);
+    try {
+      await sendAdminPasswordReset(acc.adminEmail);
+      onToast('success', `Password reset link sent to ${acc.adminEmail}.`);
+    } catch (err: any) {
+      onToast('error', err?.message || 'Could not send reset email.');
+    } finally {
+      setSavingId(null);
     }
   };
 
@@ -173,35 +211,66 @@ export const AdminTeamSection: React.FC<AdminTeamSectionProps> = ({ currentUserI
     }
   };
 
+  const needsPasswordField = !firestoreMode || provisionMode === 'email_password';
+  const needsUidField = !firestoreMode || provisionMode === 'existing_uid';
+
   return (
     <div className="space-y-6">
       {/* Add Staff Admin Login Form */}
       <section className="rounded-xl border border-slate-200 bg-white p-5">
-        <div className="flex items-center gap-2">
-          <UserPlus className="h-4 w-4 text-slate-600" />
-          <h2 className="text-sm font-semibold text-slate-900">Create Admin / Support Staff Login</h2>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <UserPlus className="h-4 w-4 text-slate-600" />
+              <h2 className="text-sm font-semibold text-slate-900">Create Admin / Cash &amp; Support Staff Login</h2>
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              {firestoreMode
+                ? 'Issue separate Email & Password logins for Cash / Billing Managers and Support staff without signing yourself out.'
+                : 'Issue separate User ID & Password credentials for support staff or billing managers to sign in to the Nexaura Admin App.'}
+            </p>
+          </div>
+          {firestoreMode && (
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setProvisionMode('email_password')}
+                className={`rounded-md px-2.5 py-1 transition ${
+                  provisionMode === 'email_password' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Email &amp; Password
+              </button>
+              <button
+                type="button"
+                onClick={() => setProvisionMode('existing_uid')}
+                className={`rounded-md px-2.5 py-1 transition ${
+                  provisionMode === 'existing_uid' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Existing UID
+              </button>
+            </div>
+          )}
         </div>
-        <p className="mt-1 text-xs text-slate-500">
-          {firestoreMode
-            ? 'Add authorized Google Sign-In admins by their Firebase UID (/admins/{uid}).'
-            : 'Issue separate User ID & Password credentials for support staff or billing managers to sign in to the Nexaura Admin App.'}
-        </p>
 
         <form onSubmit={handleCreate} className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700">
-              {firestoreMode ? 'Firebase Auth UID' : 'User ID'}
-            </label>
-            <input
-              type="text"
-              required
-              minLength={3}
-              placeholder={firestoreMode ? 'e.g. aBcDeFg123456...' : 'e.g. support.karthik'}
-              value={userId}
-              onChange={(e) => setUserId(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-slate-900 focus:outline-none"
-            />
-          </div>
+          {needsUidField && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">
+                {firestoreMode ? 'Firebase Auth UID' : 'User ID'}
+              </label>
+              <input
+                type="text"
+                required
+                minLength={3}
+                placeholder={firestoreMode ? 'e.g. aBcDeFg123456...' : 'e.g. cash.karthik'}
+                value={userId}
+                onChange={(e) => setUserId(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-slate-900 focus:outline-none"
+              />
+            </div>
+          )}
           <div>
             <label className="block text-xs font-semibold text-slate-700">Full Name</label>
             <input
@@ -214,11 +283,11 @@ export const AdminTeamSection: React.FC<AdminTeamSectionProps> = ({ currentUserI
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-700">Email</label>
+            <label className="block text-xs font-semibold text-slate-700">Staff Email ID</label>
             <input
               type="email"
               required
-              placeholder="karthik@nexauratech.in"
+              placeholder="cash@nexauratech.in"
               value={adminEmail}
               onChange={(e) => setAdminEmail(e.target.value)}
               className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
@@ -231,12 +300,12 @@ export const AdminTeamSection: React.FC<AdminTeamSectionProps> = ({ currentUserI
               onChange={(e) => setRole(e.target.value as AdminRole)}
               className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
             >
+              <option value="BILLING_MANAGER">Billing / Cash Manager (Payments &amp; Subscriptions)</option>
               <option value="SUPPORT_AGENT">Support Agent (Clients &amp; Tickets)</option>
-              <option value="BILLING_MANAGER">Billing Manager (Subscriptions &amp; Renewals)</option>
               <option value="OWNER">Owner (Full Admin &amp; Team Control)</option>
             </select>
           </div>
-          {!firestoreMode && (
+          {needsPasswordField && (
             <div>
               <label className="block text-xs font-semibold text-slate-700">Initial Password (min 8 chars)</label>
               <div className="relative mt-1">
@@ -267,7 +336,11 @@ export const AdminTeamSection: React.FC<AdminTeamSectionProps> = ({ currentUserI
               disabled={creating}
               className="w-full rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
             >
-              {creating ? 'Creating...' : 'Create Admin Login'}
+              {creating
+                ? 'Creating...'
+                : firestoreMode && provisionMode === 'email_password'
+                  ? 'Create Staff Email Login'
+                  : 'Authorize Admin Login'}
             </button>
           </div>
         </form>
@@ -392,6 +465,17 @@ export const AdminTeamSection: React.FC<AdminTeamSectionProps> = ({ currentUserI
                         </td>
                         <td className="px-4 py-3 text-right">
                           <div className="inline-flex items-center gap-1.5">
+                            {firestoreMode && acc.adminEmail && (
+                              <button
+                                type="button"
+                                disabled={savingId === acc.id}
+                                onClick={() => void handleSendResetLink(acc)}
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap disabled:opacity-50"
+                              >
+                                <Mail className="h-3 w-3" />
+                                Reset Link
+                              </button>
+                            )}
                             {!firestoreMode && (
                               <button
                                 type="button"

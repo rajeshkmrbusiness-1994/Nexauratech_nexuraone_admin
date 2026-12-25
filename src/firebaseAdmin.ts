@@ -1,8 +1,11 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
+import { initializeApp, getApps, getApp, deleteApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
   signOut,
   onAuthStateChanged,
   updateProfile,
@@ -81,6 +84,82 @@ export function handleFirestoreError(
 
 export async function signInAdminGoogle() {
   return signInWithPopup(adminAuth, adminGoogleProvider);
+}
+
+export async function signInAdminEmailPassword(email: string, password: string) {
+  const cleanEmail = email.trim();
+  if (!cleanEmail || !password) {
+    throw new Error('Please enter both your email address and password.');
+  }
+  try {
+    return await signInWithEmailAndPassword(adminAuth, cleanEmail, password);
+  } catch (err: any) {
+    const code = err?.code || '';
+    if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+      throw new Error('Invalid email or password. If you usually use Google Sign-In, sign in with Google once and set a password in Profile → Security.');
+    }
+    if (code === 'auth/invalid-email') {
+      throw new Error('Please enter a valid email address.');
+    }
+    if (code === 'auth/operation-not-allowed') {
+      throw new Error(
+        `Email/Password sign-in is not enabled in Firebase project "${firebaseConfig.projectId}". Enable it under Authentication → Sign-in method → Email/Password.`
+      );
+    }
+    if (code === 'auth/too-many-requests') {
+      throw new Error('Too many failed sign-in attempts. Please wait a few minutes or reset your password.');
+    }
+    if (code === 'auth/user-disabled') {
+      throw new Error('This account has been disabled in Firebase Authentication.');
+    }
+    throw new Error(err?.message || 'Email & password sign-in failed.');
+  }
+}
+
+export async function createFirebaseStaffAuthAccount(payload: {
+  email: string;
+  password: string;
+  displayName: string;
+}): Promise<{ uid: string; email: string }> {
+  const cleanEmail = payload.email.trim();
+  const cleanName = payload.displayName.trim().slice(0, 120);
+  if (!cleanEmail || payload.password.length < 8) {
+    throw new Error('Provide a valid email and a password of at least 8 characters.');
+  }
+
+  // Use an isolated secondary Firebase App so creating a staff login never signs out the Owner
+  const secondaryAppName = `nexaura_staff_creator_${Date.now()}`;
+  const secondaryApp = initializeApp(firebaseConfig, secondaryAppName);
+  const secondaryAuth = getAuth(secondaryApp);
+  try {
+    const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, payload.password);
+    if (cleanName) {
+      await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+    }
+    await sendEmailVerification(cred.user).catch(() => {});
+    const result = { uid: cred.user.uid, email: cred.user.email || cleanEmail };
+    await signOut(secondaryAuth).catch(() => {});
+    return result;
+  } catch (err: any) {
+    const code = err?.code || '';
+    if (code === 'auth/email-already-in-use') {
+      throw new Error('This email already has a Firebase Auth login. Switch to "Link Existing UID" to authorize them by UID.');
+    }
+    if (code === 'auth/operation-not-allowed') {
+      throw new Error(
+        `Email/Password sign-in is not enabled in Firebase project "${firebaseConfig.projectId}". Enable it under Authentication → Sign-in method → Email/Password.`
+      );
+    }
+    if (code === 'auth/weak-password') {
+      throw new Error('Password is too weak. Use at least 8 characters with letters and numbers.');
+    }
+    if (code === 'auth/invalid-email') {
+      throw new Error('Please enter a valid staff email address.');
+    }
+    throw new Error(err?.message || 'Could not create Firebase Auth account for staff.');
+  } finally {
+    await deleteApp(secondaryApp).catch(() => {});
+  }
 }
 
 export async function signOutAdminGoogle() {
