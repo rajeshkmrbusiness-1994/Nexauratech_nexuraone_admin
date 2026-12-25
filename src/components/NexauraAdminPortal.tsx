@@ -312,21 +312,19 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
     }, 5000);
   }, []);
 
-  const checkAuthStatus = useCallback(async () => {
-    setAuthChecking(true);
-    setAuthError(null);
+  const checkAuthStatus = useCallback(async (options?: { manual?: boolean }) => {
+    const manual = Boolean(options?.manual);
     const configuredBase = getAdminApiBaseUrl();
-    const isStaticHost =
-      typeof window !== 'undefined' &&
-      (window.location.hostname === 'admin.one.nexauratech.in' ||
-        window.location.hostname.endsWith('.github.io'));
 
-    if (!configuredBase && isStaticHost) {
+    if (!configuredBase && !manual) {
       setAuthenticated(false);
+      setAuthError(null);
       setAuthChecking(false);
       return;
     }
 
+    setAuthChecking(true);
+    setAuthError(null);
     try {
       const status = await adminApi.getAuthStatus();
       setAuthStatus(status);
@@ -343,8 +341,14 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
         setAuthenticated(false);
       }
     } catch (err: any) {
-      setAuthError(err?.message || 'Unable to reach Nexaura server.');
-      setShowServerConfig(true);
+      if (manual) {
+        setAuthError(err?.message || 'Unable to reach Nexaura server.');
+        setShowServerConfig(true);
+      } else {
+        // Stay cleanly on Google / Firestore sign-in when no Express backend is live
+        setAuthError(null);
+        setShowServerConfig(false);
+      }
     } finally {
       setAuthChecking(false);
     }
@@ -1108,7 +1112,7 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
                 <div className="mt-2 flex items-center gap-3">
                   <button
                     type="button"
-                    onClick={() => void checkAuthStatus()}
+                    onClick={() => void checkAuthStatus({ manual: true })}
                     className="inline-flex items-center gap-1 font-semibold text-rose-900 underline underline-offset-2 hover:text-rose-700"
                   >
                     <RefreshCw className="h-3 w-3" />
@@ -1133,7 +1137,7 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
                   try {
                     const saved = setAdminApiBaseUrl(serverUrlInput);
                     setServerUrlInput(saved);
-                    void checkAuthStatus();
+                    void checkAuthStatus({ manual: true });
                   } catch (err: any) {
                     setServerUrlError(err?.message || 'Invalid backend URL.');
                   }
@@ -1170,7 +1174,7 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
                         resetAdminApiBaseUrl();
                         setServerUrlInput(getAdminApiBaseUrl());
                         setServerUrlError(null);
-                        void checkAuthStatus();
+                        void checkAuthStatus({ manual: true });
                       }}
                       className="text-[11px] font-semibold text-slate-600 hover:text-slate-900"
                     >
