@@ -46,6 +46,10 @@ import {
   TicketStatus,
   setAdminSessionToken,
   setAdminAuthExpiredHandler,
+  getAdminApiBaseUrl,
+  hasCustomAdminApiBaseUrl,
+  setAdminApiBaseUrl,
+  resetAdminApiBaseUrl,
 } from '../services/adminApi';
 import { AdminClientInspector } from './AdminClientInspector';
 import { AdminAppInstallButton, AdminOfflineBanner } from './AdminAppInstallButton';
@@ -199,6 +203,9 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
   const [showConfirmPass, setShowConfirmPass] = useState(false);
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [showServerConfig, setShowServerConfig] = useState(false);
+  const [serverUrlInput, setServerUrlInput] = useState(() => getAdminApiBaseUrl());
+  const [serverUrlError, setServerUrlError] = useState<string | null>(null);
 
   // Navigation & shell state
   const [section, setSection] = useState<AdminSection>('overview');
@@ -296,6 +303,7 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
 
   const checkAuthStatus = useCallback(async () => {
     setAuthChecking(true);
+    setAuthError(null);
     try {
       const status = await adminApi.getAuthStatus();
       setAuthStatus(status);
@@ -312,6 +320,7 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
       }
     } catch (err: any) {
       setAuthError(err?.message || 'Unable to reach Nexaura server.');
+      setShowServerConfig(true);
     } finally {
       setAuthChecking(false);
     }
@@ -950,8 +959,81 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
 
             {authError && (
               <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
-                {authError}
+                <div>{authError}</div>
+                <div className="mt-2 flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => void checkAuthStatus()}
+                    className="inline-flex items-center gap-1 font-semibold text-rose-900 underline underline-offset-2 hover:text-rose-700"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Retry Connection
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowServerConfig((prev) => !prev)}
+                    className="font-semibold text-rose-900 underline underline-offset-2 hover:text-rose-700"
+                  >
+                    {showServerConfig ? 'Hide Server URL' : 'Set Backend URL'}
+                  </button>
+                </div>
               </div>
+            )}
+
+            {showServerConfig && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setServerUrlError(null);
+                  try {
+                    const saved = setAdminApiBaseUrl(serverUrlInput);
+                    setServerUrlInput(saved);
+                    void checkAuthStatus();
+                  } catch (err: any) {
+                    setServerUrlError(err?.message || 'Invalid backend URL.');
+                  }
+                }}
+                className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3.5"
+              >
+                <label className="block text-xs font-semibold text-slate-700">
+                  Backend Server URL
+                </label>
+                <input
+                  type="url"
+                  placeholder="https://your-nexaura-backend.run.app"
+                  value={serverUrlInput}
+                  onChange={(e) => {
+                    setServerUrlInput(e.target.value);
+                    if (serverUrlError) setServerUrlError(null);
+                  }}
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-slate-900 focus:outline-none"
+                />
+                {serverUrlError && (
+                  <p className="mt-1.5 text-[11px] font-medium text-rose-700">{serverUrlError}</p>
+                )}
+                <div className="mt-2.5 flex items-center justify-between gap-2">
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                  >
+                    Save &amp; Connect
+                  </button>
+                  {hasCustomAdminApiBaseUrl() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resetAdminApiBaseUrl();
+                        setServerUrlInput(getAdminApiBaseUrl());
+                        setServerUrlError(null);
+                        void checkAuthStatus();
+                      }}
+                      className="text-[11px] font-semibold text-slate-600 hover:text-slate-900"
+                    >
+                      Reset to default
+                    </button>
+                  )}
+                </div>
+              </form>
             )}
 
             {isSetupRequired ? (
@@ -1102,6 +1184,22 @@ export const NexauraAdminPortal: React.FC<NexauraAdminPortalProps> = ({ onOpenCl
                 </button>
               </form>
             )}
+
+            <div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-3.5 text-[11px] text-slate-500">
+              <span className="truncate pr-2 font-mono">
+                {getAdminApiBaseUrl() || 'No backend URL set'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setServerUrlInput(getAdminApiBaseUrl());
+                  setShowServerConfig((prev) => !prev);
+                }}
+                className="shrink-0 font-semibold text-slate-700 hover:text-slate-900"
+              >
+                {showServerConfig ? 'Close' : 'Server URL'}
+              </button>
+            </div>
           </div>
 
           <p className="mx-auto text-center text-xs text-slate-500">

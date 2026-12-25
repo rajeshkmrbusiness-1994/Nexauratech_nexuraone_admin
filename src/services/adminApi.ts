@@ -340,8 +340,75 @@ export function setAdminAuthExpiredHandler(handler: ((message: string) => void) 
   onAdminAuthExpiredHandler = handler;
 }
 
+const API_BASE_STORAGE_KEY = 'nexaura_admin_api_base_url';
+
+function normalizeApiBaseUrl(raw: string): string {
+  return String(raw || '').trim().replace(/\/+$/, '');
+}
+
+function getEnvApiBaseUrl(): string {
+  return normalizeApiBaseUrl(import.meta.env?.VITE_API_BASE_URL || '');
+}
+
+export function getAdminApiBaseUrl(): string {
+  if (typeof window !== 'undefined') {
+    try {
+      const saved = normalizeApiBaseUrl(window.localStorage.getItem(API_BASE_STORAGE_KEY) || '');
+      if (saved) return saved;
+    } catch {
+      // Ignore storage access errors in restricted contexts
+    }
+  }
+  return getEnvApiBaseUrl();
+}
+
+export function hasCustomAdminApiBaseUrl(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return Boolean(normalizeApiBaseUrl(window.localStorage.getItem(API_BASE_STORAGE_KEY) || ''));
+  } catch {
+    return false;
+  }
+}
+
+export function setAdminApiBaseUrl(raw: string): string {
+  const normalized = normalizeApiBaseUrl(raw);
+  if (!normalized) {
+    resetAdminApiBaseUrl();
+    return getEnvApiBaseUrl();
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    throw new Error('Please enter a valid URL starting with https:// (or http://localhost).');
+  }
+  const isLocalHost = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocalHost)) {
+    throw new Error('Backend URL must use https:// (http:// is only allowed for localhost).');
+  }
+  const cleanOrigin = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(API_BASE_STORAGE_KEY, cleanOrigin);
+    } catch {
+      throw new Error('Unable to save backend URL in browser storage.');
+    }
+  }
+  return cleanOrigin;
+}
+
+export function resetAdminApiBaseUrl(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(API_BASE_STORAGE_KEY);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
 function resolveAdminApiUrl(path: string): string {
-  const configuredBase = (import.meta.env?.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+  const configuredBase = getAdminApiBaseUrl();
   if (!configuredBase) return path;
   return `${configuredBase}${path}`;
 }
@@ -355,12 +422,21 @@ async function adminFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers['Authorization'] = `Bearer ${memoryAdminToken}`;
   }
 
-  const res = await fetch(resolveAdminApiUrl(path), {
-    ...init,
-    headers,
-  });
+  const configuredBase = getAdminApiBaseUrl();
+  let res: Response;
+  try {
+    res = await fetch(resolveAdminApiUrl(path), {
+      ...init,
+      headers,
+    });
+  } catch {
+    throw new Error(
+      configuredBase
+        ? `Could not connect to ${configuredBase}. Verify the server is live and allows ${window.location.origin} in ADMIN_ALLOWED_ORIGINS.`
+        : 'Nexaura One backend API is not reachable. Set your live Backend Server URL below (or configure VITE_API_BASE_URL).'
+    );
+  }
 
-  const configuredBase = (import.meta.env?.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
   const text = await res.text();
   const contentType = res.headers.get('content-type') || '';
   const trimmed = text.trimStart().toLowerCase();
@@ -377,7 +453,7 @@ async function adminFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
       throw new Error(
         configuredBase
           ? `Backend API at ${configuredBase} returned HTML (${res.status}) instead of JSON. Make sure the main Nexaura One app is published and reachable.`
-          : 'Nexaura One backend API is not reachable. Configure VITE_API_BASE_URL to your live backend server URL.'
+          : 'Nexaura One backend API is not reachable. Set your live Backend Server URL below (or configure VITE_API_BASE_URL).'
       );
     }
     data = { error: text || `HTTP ${res.status}` };
@@ -385,7 +461,13 @@ async function adminFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   if (!res.ok) {
     const code = data?.code;
-    const msg = data?.error || `Request failed (${res.status})`;
+    const msg =
+      data?.error ||
+      (res.status === 404
+        ? configuredBase
+          ? `Backend endpoint not found (404) at ${configuredBase}. Verify your main Nexaura One backend is published and live.`
+          : 'No backend server URL configured (404). Set your live Backend Server URL below (or configure VITE_API_BASE_URL).'
+        : `Request failed (${res.status})`);
     if (
       res.status === 401 &&
       !path.startsWith('/api/admin/auth/') &&
